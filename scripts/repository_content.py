@@ -1,5 +1,6 @@
 """Snapshot approved public repositories and render their text without executing it."""
 import json
+import os
 import posixpath
 import re
 import subprocess
@@ -9,6 +10,7 @@ from datetime import datetime, timezone
 from html import escape
 from pathlib import Path
 from urllib.parse import quote, unquote, urljoin, urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from markdown_it import MarkdownIt
 
@@ -19,10 +21,24 @@ MAX_BYTES = 512_000
 MAX_FILES = 500
 
 def github_json(path):
-    # Deliberately anonymous: private repositories must never be mirrored.
-    req = Request('https://api.github.com/' + path, headers={'User-Agent':'AshtonWard-Portfolio-Publisher','Accept':'application/vnd.github+json'})
-    with urlopen(req, timeout=30) as response:
-        return json.load(response)
+    # Authentication raises the API quota; snapshot() still rejects non-public sources.
+    headers = {'User-Agent':'AshtonWard-Portfolio-Publisher','Accept':'application/vnd.github+json'}
+    token = os.environ.get('GITHUB_TOKEN', '').strip()
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    req = Request('https://api.github.com/' + path, headers=headers)
+    try:
+        with urlopen(req, timeout=30) as response:
+            return json.load(response)
+    except HTTPError as error:
+        if error.code == 429 or (error.code == 403 and (
+                error.headers.get('X-RateLimit-Remaining') == '0'
+                or error.headers.get('Retry-After') is not None)):
+            raise RuntimeError(
+                'GitHub API rate limit exceeded. Set GITHUB_TOKEN for authenticated '
+                'metadata requests, or wait for the rate limit to reset before retrying.'
+            ) from None
+        raise
 
 def selected(path):
     parts = Path(path).parts
